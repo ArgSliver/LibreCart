@@ -350,6 +350,7 @@ private fun LibreCartAppRoot(
                     onAddAllToRun = viewModel::addAllFromListToCart,
                     onToggleGroupByCategory = viewModel::setGroupListsByCategory,
                     onEditItem = { editingItem = it },
+                    onDeleteItem = viewModel::deleteItem,
                     onToggleItemInCart = viewModel::toggleItemInCart,
                     onZoomPhoto = { p, t, s -> zoomedPhoto = ZoomedPhoto(p, t, s) }
                 )

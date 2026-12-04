@@ -25,26 +25,31 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddShoppingCart
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingCartCheckout
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +85,7 @@ fun ListsScreen(
     onAddAllToRun: (GroceryListEntity) -> Unit,
     onToggleGroupByCategory: (Boolean) -> Unit,
     onEditItem: (GroceryItemEntity) -> Unit,
+    onDeleteItem: (GroceryItemEntity) -> Unit,
     onToggleItemInCart: (GroceryItemEntity) -> Unit,
     onZoomPhoto: (path: String, title: String, subtitle: String?) -> Unit,
     modifier: Modifier = Modifier
@@ -360,13 +366,14 @@ fun ListsScreen(
                     }
 
                     items(groupItems, key = { it.item.id }) { enriched ->
-                        SavedItemRowCard(
+                        SwipeableSavedItemRow(
                             enriched = enriched,
                             categoryDisplayPref = categoryDisplayPref,
                             showCategoryBadge = !groupByCategory,
                             showListBadge = false,
                             compact = compactCards,
-                            onClick = { onEditItem(enriched.item) },
+                            onEdit = { onEditItem(enriched.item) },
+                            onDelete = { onDeleteItem(enriched.item) },
                             onToggleCart = { onToggleItemInCart(enriched.item) },
                             onZoomPhoto = onZoomPhoto
                         )
@@ -374,6 +381,121 @@ fun ListsScreen(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeableSavedItemRow(
+    enriched: EnrichedGroceryItem,
+    categoryDisplayPref: CategoryDisplayPreference,
+    showCategoryBadge: Boolean,
+    showListBadge: Boolean,
+    compact: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleCart: () -> Unit,
+    onZoomPhoto: (path: String, title: String, subtitle: String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentOnEdit by rememberUpdatedState(onEdit)
+    val currentOnDelete by rememberUpdatedState(onDelete)
+
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { target ->
+            when (target) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    // Swipe from left -> open Edit dialog and snap card back
+                    currentOnEdit()
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    // Swipe from right -> delete item (shows Undo snackbar)
+                    currentOnDelete()
+                    true
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier.fillMaxWidth(),
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val isEdit = direction == SwipeToDismissBoxValue.StartToEnd
+            val isDelete = direction == SwipeToDismissBoxValue.EndToStart
+
+            val bgColor = when {
+                isEdit -> MaterialTheme.colorScheme.primaryContainer
+                isDelete -> MaterialTheme.colorScheme.errorContainer
+                else -> Color.Transparent
+            }
+            val contentColor = when {
+                isEdit -> MaterialTheme.colorScheme.onPrimaryContainer
+                isDelete -> MaterialTheme.colorScheme.onErrorContainer
+                else -> Color.Transparent
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = if (isEdit) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                if (isEdit) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit item",
+                            tint = contentColor
+                        )
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor
+                        )
+                    }
+                } else if (isDelete) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Delete item",
+                            tint = contentColor
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        SavedItemRowCard(
+            enriched = enriched,
+            categoryDisplayPref = categoryDisplayPref,
+            showCategoryBadge = showCategoryBadge,
+            showListBadge = showListBadge,
+            compact = compact,
+            onClick = onEdit,
+            onToggleCart = onToggleCart,
+            onZoomPhoto = onZoomPhoto
+        )
     }
 }
 
