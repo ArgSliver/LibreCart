@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#141B17</color>
+    <color name="widget_surface_border">#28372E</color>
+    <color name="widget_header_bg">#1C2922</color>
+    <color name="widget_button_bg">#52B788</color>
+    <color name="widget_button_text">#081C15</color>
+    <color name="widget_pill_bg">#1E382A</color>
+    <color name="widget_pill_text">#C7F0D6</color>
+    <color name="widget_text_primary">#E8F0EB</color>
+    <color name="widget_text_secondary">#A4B5AA</color>
+    <color name="widget_accent">#74C69D</color>
+</resources>

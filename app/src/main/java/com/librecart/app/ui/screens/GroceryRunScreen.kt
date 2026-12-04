@@ -102,12 +102,19 @@ fun GroceryRunScreen(
     onClearChecked: () -> Unit,
     onClearAll: () -> Unit,
     onZoomPhoto: (path: String, title: String, subtitle: String?) -> Unit,
+    openPickerTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var storeDropdownExpanded by remember { mutableStateOf(false) }
     var showCheckedSection by remember { mutableStateOf(true) }
     var showAddFromCatalogDialog by remember { mutableStateOf(false) }
     var showClearAllConfirm by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(openPickerTrigger) {
+        if (openPickerTrigger > 0) {
+            showAddFromCatalogDialog = true
+        }
+    }
 
     val filteredItems = remember(cartItems, selectedStoreKey) {
         GroceryRunAnalyzer.filterByStoreKey(cartItems, selectedStoreKey)

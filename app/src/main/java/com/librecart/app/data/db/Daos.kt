@@ -100,6 +100,24 @@ interface GroceryItemDao {
     @Query("SELECT * FROM grocery_items WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): GroceryItemEntity?
 
+    @Query("SELECT id FROM grocery_items WHERE listId = :listId")
+    suspend fun getIdsByListId(listId: Long): List<Long>
+
+    @Query("UPDATE grocery_items SET listId = :listId WHERE id IN (:itemIds)")
+    suspend fun assignListToItems(itemIds: List<Long>, listId: Long)
+
+    @Query("SELECT id FROM grocery_items WHERE categoryId = :categoryId")
+    suspend fun getIdsByCategoryId(categoryId: Long): List<Long>
+
+    @Query("UPDATE grocery_items SET categoryId = :categoryId WHERE id IN (:itemIds)")
+    suspend fun assignCategoryToItems(itemIds: List<Long>, categoryId: Long)
+
+    @Query("SELECT id FROM grocery_items WHERE storeId = :storeId")
+    suspend fun getIdsByStoreId(storeId: Long): List<Long>
+
+    @Query("UPDATE grocery_items SET storeId = :storeId WHERE id IN (:itemIds)")
+    suspend fun assignStoreToItems(itemIds: List<Long>, storeId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: GroceryItemEntity): Long
 
@@ -124,8 +142,20 @@ interface CartItemDao {
     @Query("SELECT * FROM cart_items ORDER BY addedAt ASC")
     suspend fun getAll(): List<CartItemEntity>
 
+    @Query("SELECT * FROM cart_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): CartItemEntity?
+
+    @Query("SELECT * FROM cart_items WHERE isChecked = 1 ORDER BY addedAt ASC")
+    suspend fun getChecked(): List<CartItemEntity>
+
     @Query("SELECT * FROM cart_items WHERE itemId = :itemId LIMIT 1")
     suspend fun getByItemId(itemId: Long): CartItemEntity?
+
+    @Query("SELECT id FROM cart_items WHERE overrideStoreId = :storeId")
+    suspend fun getIdsByOverrideStoreId(storeId: Long): List<Long>
+
+    @Query("UPDATE cart_items SET overrideStoreId = :storeId WHERE id IN (:cartIds)")
+    suspend fun assignOverrideStore(cartIds: List<Long>, storeId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: CartItemEntity): Long

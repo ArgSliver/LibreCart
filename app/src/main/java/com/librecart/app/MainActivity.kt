@@ -1,6 +1,7 @@
 package com.librecart.app
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -13,9 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Category
@@ -32,20 +30,26 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.librecart.app.data.db.CategoryEntity
 import com.librecart.app.data.db.GroceryItemEntity
@@ -64,6 +68,17 @@ import com.librecart.app.ui.screens.OrganizeScreen
 import com.librecart.app.ui.screens.OrganizeTab
 import com.librecart.app.ui.screens.SettingsScreen
 import com.librecart.app.ui.theme.LibreCartTheme
+import com.librecart.app.widget.WidgetIntents
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicLong
+
+private data class WidgetCommand(
+    val id: Long,
+    val action: String,
+    val listId: Long?
+)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LibreCartViewModel by viewModels {
@@ -71,18 +86,50 @@ class MainActivity : ComponentActivity() {
         LibreCartViewModel.Factory(app.repository, app.preferences, app.backupManager)
     }
 
+    private val commandIdGen = AtomicLong(0L)
+    private val _widgetCommand = MutableStateFlow<WidgetCommand?>(null)
+    private val widgetCommand: StateFlow<WidgetCommand?> = _widgetCommand.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        dispatchWidgetIntent(intent)
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val pendingCommand by widgetCommand.collectAsStateWithLifecycle()
             LibreCartTheme(
                 themeId = prefs.themeId,
                 customAccentArgb = prefs.customAccentArgb
             ) {
-                LibreCartAppRoot(viewModel = viewModel)
+                LibreCartAppRoot(
+                    viewModel = viewModel,
+                    widgetCommand = pendingCommand,
+                    onConsumeWidgetCommand = { consumedId ->
+                        if (_widgetCommand.value?.id == consumedId) {
+                            _widgetCommand.value = null
+                        }
+                    }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchWidgetIntent(intent)
+    }
+
+    private fun dispatchWidgetIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(WidgetIntents.EXTRA_WIDGET_ACTION) ?: return
+        val listId = intent.getLongExtra(WidgetIntents.EXTRA_LIST_ID, -1L).takeIf { it > 0L }
+        _widgetCommand.value = WidgetCommand(
+            id = commandIdGen.incrementAndGet(),
+            action = action,
+            listId = listId
+        )
+        intent.removeExtra(WidgetIntents.EXTRA_WIDGET_ACTION)
+        intent.removeExtra(WidgetIntents.EXTRA_LIST_ID)
     }
 }
 
@@ -97,7 +144,11 @@ private data class ZoomedPhoto(val path: String, val title: String, val subtitle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibreCartAppRoot(viewModel: LibreCartViewModel) {
+private fun LibreCartAppRoot(
+    viewModel: LibreCartViewModel,
+    widgetCommand: WidgetCommand?,
+    onConsumeWidgetCommand: (Long) -> Unit
+) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val lists by viewModel.lists.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
@@ -107,11 +158,12 @@ private fun LibreCartAppRoot(viewModel: LibreCartViewModel) {
     val cartStoreSummaries by viewModel.cartStoreSummaries.collectAsStateWithLifecycle()
     val selectedListId by viewModel.selectedListId.collectAsStateWithLifecycle()
     val selectedRunStoreKey by viewModel.selectedRunStoreKey.collectAsStateWithLifecycle()
-    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val snackbarEvent by viewModel.snackbarEvent.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(MainDestination.LISTS) }
     var organizeTab by remember { mutableStateOf(OrganizeTab.CATEGORIES) }
     var showSettings by remember { mutableStateOf(false) }
+    var openRunPickerTrigger by remember { mutableIntStateOf(0) }
 
     // Modal editors
     var showNewListDialog by remember { mutableStateOf(false) }
@@ -128,13 +180,51 @@ private fun LibreCartAppRoot(viewModel: LibreCartViewModel) {
 
     var zoomedPhoto by remember { mutableStateOf<ZoomedPhoto?>(null) }
 
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(snackbarMessage) {
-        val msg = snackbarMessage
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeSnackbar()
+    // Handle home-screen widget deep links
+    LaunchedEffect(widgetCommand?.id) {
+        val cmd = widgetCommand ?: return@LaunchedEffect
+        showSettings = false
+        when (cmd.action) {
+            WidgetIntents.ACTION_NEW_ITEM -> {
+                cmd.listId?.let { viewModel.selectList(it) }
+                currentDest = MainDestination.LISTS
+                showNewItemDialog = true
+            }
+            WidgetIntents.ACTION_OPEN_LIST -> {
+                cmd.listId?.let { viewModel.selectList(it) }
+                currentDest = MainDestination.LISTS
+            }
+            WidgetIntents.ACTION_OPEN_RUN -> {
+                currentDest = MainDestination.GROCERY_RUN
+            }
+            WidgetIntents.ACTION_CREATE_RUN -> {
+                currentDest = MainDestination.GROCERY_RUN
+                openRunPickerTrigger += 1
+            }
+            WidgetIntents.ACTION_OPEN_ALL_ITEMS -> {
+                currentDest = MainDestination.ALL_ITEMS
+            }
         }
+        onConsumeWidgetCommand(cmd.id)
+    }
+
+    // Snackbar with Undo button support
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(snackbarEvent?.id) {
+        val event = snackbarEvent ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = event.message,
+            actionLabel = event.actionLabel,
+            withDismissAction = false,
+            duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.executeSnackbarAction(event)
+        } else {
+            viewModel.executeSnackbarDismiss(event)
+        }
+        viewModel.consumeSnackbar(event.id)
     }
 
     // Optional battery-conscious screen awake flag only when in Grocery Run and opted-in
@@ -282,7 +372,8 @@ private fun LibreCartAppRoot(viewModel: LibreCartViewModel) {
                     onAddSavedItemToCart = viewModel::addItemToCart,
                     onClearChecked = viewModel::clearCheckedCartItems,
                     onClearAll = viewModel::clearAllCartItems,
-                    onZoomPhoto = { p, t, s -> zoomedPhoto = ZoomedPhoto(p, t, s) }
+                    onZoomPhoto = { p, t, s -> zoomedPhoto = ZoomedPhoto(p, t, s) },
+                    openPickerTrigger = openRunPickerTrigger
                 )
 
                 MainDestination.ALL_ITEMS -> AllItemsScreen(

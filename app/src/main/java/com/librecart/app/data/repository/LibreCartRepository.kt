@@ -1,10 +1,11 @@
 package com.librecart.app.data.repository
 
+import androidx.room.withTransaction
 import com.librecart.app.data.db.CartItemEntity
-import com.librecart.app.data.db.LibreCartDatabase
 import com.librecart.app.data.db.CategoryEntity
 import com.librecart.app.data.db.GroceryItemEntity
 import com.librecart.app.data.db.GroceryListEntity
+import com.librecart.app.data.db.LibreCartDatabase
 import com.librecart.app.data.db.StoreEntity
 import com.librecart.app.data.prefs.AppPreferences
 import com.librecart.app.data.storage.PhotoStorage
@@ -14,10 +15,32 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+data class DeletedItemSnapshot(
+    val item: GroceryItemEntity,
+    val cartEntry: CartItemEntity?
+)
+
+data class DeletedListSnapshot(
+    val list: GroceryListEntity,
+    val affectedItemIds: List<Long>
+)
+
+data class DeletedCategorySnapshot(
+    val category: CategoryEntity,
+    val affectedItemIds: List<Long>
+)
+
+data class DeletedStoreSnapshot(
+    val store: StoreEntity,
+    val affectedItemIds: List<Long>,
+    val affectedCartIds: List<Long>
+)
+
 class LibreCartRepository(
     private val db: LibreCartDatabase,
     private val prefs: AppPreferences,
-    val photoStorage: PhotoStorage
+    val photoStorage: PhotoStorage,
+    private val onDataChanged: () -> Unit = {}
 ) {
     private val seedMutex = Mutex()
 
@@ -93,21 +116,101 @@ class LibreCartRepository(
             storeDao.insertAll(defaultStores())
         }
         prefs.markSeeded()
+        onDataChanged()
+    }
+
+    fun notifyExternalChange() {
+        onDataChanged()
+    }
+
+    fun finalizePhotoDeletion(path: String?) {
+        photoStorage.deletePhoto(path)
+    }
+
+    // --- Direct snapshot reads for home-screen widgets (zero background polling) ---
+    suspend fun getAllListsSnapshot(): List<GroceryListEntity> = listDao.getAll()
+
+    suspend fun getEnrichedItemsSnapshot(): List<EnrichedGroceryItem> {
+        val items = itemDao.getAll()
+        val listMap = listDao.getAll().associateBy { it.id }
+        val categoryMap = categoryDao.getAll().associateBy { it.id }
+        val storeMap = storeDao.getAll().associateBy { it.id }
+        val cartByItem = cartDao.getAll().associateBy { it.itemId }
+        return items.map { item ->
+            EnrichedGroceryItem(
+                item = item,
+                list = item.listId?.let { listMap[it] },
+                category = item.categoryId?.let { categoryMap[it] },
+                store = item.storeId?.let { storeMap[it] },
+                cartEntry = cartByItem[item.id]
+            )
+        }
+    }
+
+    suspend fun getEnrichedCartSnapshot(): List<EnrichedCartItem> {
+        val cartItems = cartDao.getAll()
+        val itemMap = itemDao.getAll().associateBy { it.id }
+        val listMap = listDao.getAll().associateBy { it.id }
+        val categoryMap = categoryDao.getAll().associateBy { it.id }
+        val storeMap = storeDao.getAll().associateBy { it.id }
+        return cartItems.mapNotNull { cart ->
+            val item = itemMap[cart.itemId] ?: return@mapNotNull null
+            val effectiveStoreId = cart.overrideStoreId ?: item.storeId
+            EnrichedCartItem(
+                cart = cart,
+                item = item,
+                list = item.listId?.let { listMap[it] },
+                category = item.categoryId?.let { categoryMap[it] },
+                effectiveStore = effectiveStoreId?.let { storeMap[it] }
+            )
+        }
+    }
+
+    suspend fun toggleCartCheckedById(cartId: Long) {
+        val entry = cartDao.getById(cartId) ?: return
+        val newChecked = !entry.isChecked
+        cartDao.update(
+            entry.copy(
+                isChecked = newChecked,
+                checkedAt = if (newChecked) System.currentTimeMillis() else null
+            )
+        )
+        onDataChanged()
+    }
+
+    suspend fun toggleItemInCartById(itemId: Long) {
+        val item = itemDao.getById(itemId) ?: return
+        toggleItemInCart(item)
     }
 
     // --- Grocery Lists ---
     suspend fun saveList(entity: GroceryListEntity): Long {
-        return if (entity.id == 0L) {
+        val id = if (entity.id == 0L) {
             val nextOrder = listDao.count()
             listDao.insert(entity.copy(sortOrder = nextOrder))
         } else {
             listDao.update(entity)
             entity.id
         }
+        onDataChanged()
+        return id
     }
 
-    suspend fun deleteList(entity: GroceryListEntity) {
+    suspend fun deleteListForUndo(entity: GroceryListEntity): DeletedListSnapshot {
+        val affectedIds = itemDao.getIdsByListId(entity.id)
         listDao.delete(entity)
+        onDataChanged()
+        return DeletedListSnapshot(entity, affectedIds)
+    }
+
+    suspend fun restoreList(snapshot: DeletedListSnapshot) {
+        db.withTransaction {
+            val restoredId = listDao.insert(snapshot.list)
+            if (snapshot.affectedItemIds.isNotEmpty()) {
+                itemDao.assignListToItems(snapshot.affectedItemIds, restoredId)
+            }
+        }
+        onDataChanged()
     }
 
     // --- Categories ---
@@ -115,18 +218,32 @@ class LibreCartRepository(
         if (previousPhotoPath != null && previousPhotoPath != entity.photoPath) {
             photoStorage.deletePhoto(previousPhotoPath)
         }
-        return if (entity.id == 0L) {
+        val id = if (entity.id == 0L) {
             val nextOrder = categoryDao.count()
             categoryDao.insert(entity.copy(sortOrder = nextOrder))
         } else {
             categoryDao.update(entity)
             entity.id
         }
+        onDataChanged()
+        return id
     }
 
-    suspend fun deleteCategory(entity: CategoryEntity) {
-        photoStorage.deletePhoto(entity.photoPath)
+    suspend fun deleteCategoryForUndo(entity: CategoryEntity): DeletedCategorySnapshot {
+        val affectedIds = itemDao.getIdsByCategoryId(entity.id)
         categoryDao.delete(entity)
+        onDataChanged()
+        return DeletedCategorySnapshot(entity, affectedIds)
+    }
+
+    suspend fun restoreCategory(snapshot: DeletedCategorySnapshot) {
+        db.withTransaction {
+            val restoredId = categoryDao.insert(snapshot.category)
+            if (snapshot.affectedItemIds.isNotEmpty()) {
+                itemDao.assignCategoryToItems(snapshot.affectedItemIds, restoredId)
+            }
+        }
+        onDataChanged()
     }
 
     // --- Stores ---
@@ -134,18 +251,36 @@ class LibreCartRepository(
         if (previousLogoPath != null && previousLogoPath != entity.logoPath) {
             photoStorage.deletePhoto(previousLogoPath)
         }
-        return if (entity.id == 0L) {
+        val id = if (entity.id == 0L) {
             val nextOrder = storeDao.count()
             storeDao.insert(entity.copy(sortOrder = nextOrder))
         } else {
             storeDao.update(entity)
             entity.id
         }
+        onDataChanged()
+        return id
     }
 
-    suspend fun deleteStore(entity: StoreEntity) {
-        photoStorage.deletePhoto(entity.logoPath)
+    suspend fun deleteStoreForUndo(entity: StoreEntity): DeletedStoreSnapshot {
+        val affectedItems = itemDao.getIdsByStoreId(entity.id)
+        val affectedCart = cartDao.getIdsByOverrideStoreId(entity.id)
         storeDao.delete(entity)
+        onDataChanged()
+        return DeletedStoreSnapshot(entity, affectedItems, affectedCart)
+    }
+
+    suspend fun restoreStore(snapshot: DeletedStoreSnapshot) {
+        db.withTransaction {
+            val restoredId = storeDao.insert(snapshot.store)
+            if (snapshot.affectedItemIds.isNotEmpty()) {
+                itemDao.assignStoreToItems(snapshot.affectedItemIds, restoredId)
+            }
+            if (snapshot.affectedCartIds.isNotEmpty()) {
+                cartDao.assignOverrideStore(snapshot.affectedCartIds, restoredId)
+            }
+        }
+        onDataChanged()
     }
 
     // --- Grocery Items ---
@@ -166,13 +301,27 @@ class LibreCartRepository(
         }
         if (alsoAddToCart) {
             addToCart(savedId, entity.defaultQuantity, entity.unit, entity.brandOrNote)
+        } else {
+            onDataChanged()
         }
         return savedId
     }
 
-    suspend fun deleteItem(entity: GroceryItemEntity) {
-        photoStorage.deletePhoto(entity.photoPath)
+    suspend fun deleteItemForUndo(entity: GroceryItemEntity): DeletedItemSnapshot {
+        val existingCart = cartDao.getByItemId(entity.id)
         itemDao.delete(entity)
+        onDataChanged()
+        return DeletedItemSnapshot(entity, existingCart)
+    }
+
+    suspend fun restoreItem(snapshot: DeletedItemSnapshot) {
+        db.withTransaction {
+            val restoredId = itemDao.insert(snapshot.item)
+            snapshot.cartEntry?.let { cart ->
+                cartDao.insert(cart.copy(itemId = restoredId))
+            }
+        }
+        onDataChanged()
     }
 
     // --- Grocery Run (Cart) ---
@@ -206,12 +355,14 @@ class LibreCartRepository(
                 )
             )
         }
+        onDataChanged()
     }
 
     suspend fun toggleItemInCart(item: GroceryItemEntity) {
         val existing = cartDao.getByItemId(item.id)
         if (existing != null) {
             cartDao.delete(existing)
+            onDataChanged()
         } else {
             addToCart(item.id, item.defaultQuantity, item.unit)
         }
@@ -224,6 +375,7 @@ class LibreCartRepository(
                 addToCart(item.id, item.defaultQuantity, item.unit)
             }
         }
+        onDataChanged()
     }
 
     suspend fun setCartItemChecked(cart: CartItemEntity, checked: Boolean) {
@@ -233,6 +385,7 @@ class LibreCartRepository(
                 checkedAt = if (checked) System.currentTimeMillis() else null
             )
         )
+        onDataChanged()
     }
 
     suspend fun updateCartItemQuantity(cart: CartItemEntity, newQuantity: Int) {
@@ -241,22 +394,37 @@ class LibreCartRepository(
         } else {
             cartDao.update(cart.copy(quantity = newQuantity))
         }
+        onDataChanged()
     }
 
     suspend fun updateCartItemStoreOverride(cart: CartItemEntity, storeId: Long?) {
         cartDao.update(cart.copy(overrideStoreId = storeId))
+        onDataChanged()
     }
 
     suspend fun removeFromCart(cart: CartItemEntity) {
         cartDao.delete(cart)
+        onDataChanged()
     }
 
-    suspend fun clearCheckedCartItems() {
+    suspend fun clearCheckedCartItemsForUndo(): List<CartItemEntity> {
+        val checked = cartDao.getChecked()
         cartDao.clearChecked()
+        onDataChanged()
+        return checked
     }
 
-    suspend fun clearAllCartItems() {
+    suspend fun clearAllCartItemsForUndo(): List<CartItemEntity> {
+        val all = cartDao.getAll()
         cartDao.clearAll()
+        onDataChanged()
+        return all
+    }
+
+    suspend fun restoreCartItems(items: List<CartItemEntity>) {
+        if (items.isEmpty()) return
+        cartDao.insertAll(items)
+        onDataChanged()
     }
 
     companion object {

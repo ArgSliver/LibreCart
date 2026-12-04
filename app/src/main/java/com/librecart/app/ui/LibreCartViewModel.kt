@@ -15,10 +15,10 @@ import com.librecart.app.data.prefs.AppThemeId
 import com.librecart.app.data.prefs.CategoryDisplayPreference
 import com.librecart.app.data.prefs.ItemSortOption
 import com.librecart.app.data.prefs.UserPreferences
-import com.librecart.app.data.repository.LibreCartRepository
 import com.librecart.app.data.repository.EnrichedCartItem
 import com.librecart.app.data.repository.EnrichedGroceryItem
 import com.librecart.app.data.repository.GroceryRunAnalyzer
+import com.librecart.app.data.repository.LibreCartRepository
 import com.librecart.app.data.repository.StoreStopSummary
 import com.librecart.app.data.storage.PhotoStorage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,12 +28,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+
+data class SnackbarEvent(
+    val id: Long,
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (suspend () -> Unit)? = null,
+    val onDismissedWithoutAction: (suspend () -> Unit)? = null
+)
 
 class LibreCartViewModel(
     private val repository: LibreCartRepository,
     private val prefs: AppPreferences,
     private val backupManager: BackupManager
 ) : ViewModel() {
+
+    private val eventIdGen = AtomicLong(0L)
 
     val photoStorage: PhotoStorage get() = repository.photoStorage
 
@@ -65,8 +76,8 @@ class LibreCartViewModel(
     private val _selectedRunStoreKey = MutableStateFlow(StoreStopSummary.ALL_STORES_KEY)
     val selectedRunStoreKey: StateFlow<Long> = _selectedRunStoreKey.asStateFlow()
 
-    private val _snackbarMessage = MutableStateFlow<String?>(null)
-    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+    private val _snackbarEvent = MutableStateFlow<SnackbarEvent?>(null)
+    val snackbarEvent: StateFlow<SnackbarEvent?> = _snackbarEvent.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -100,12 +111,42 @@ class LibreCartViewModel(
         _selectedRunStoreKey.value = storeKey
     }
 
-    fun consumeSnackbar() {
-        _snackbarMessage.value = null
+    fun consumeSnackbar(eventId: Long) {
+        if (_snackbarEvent.value?.id == eventId) {
+            _snackbarEvent.value = null
+        }
     }
 
-    private fun postMessage(msg: String) {
-        _snackbarMessage.value = msg
+    fun executeSnackbarAction(event: SnackbarEvent) {
+        viewModelScope.launch {
+            event.onAction?.invoke()
+        }
+    }
+
+    fun executeSnackbarDismiss(event: SnackbarEvent) {
+        viewModelScope.launch {
+            event.onDismissedWithoutAction?.invoke()
+        }
+    }
+
+    private fun postEvent(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (suspend () -> Unit)? = null,
+        onDismissedWithoutAction: (suspend () -> Unit)? = null
+    ) {
+        // Finalize any pending deferred cleanup before replacing an active snackbar
+        val previous = _snackbarEvent.value
+        if (previous?.onDismissedWithoutAction != null) {
+            viewModelScope.launch { previous.onDismissedWithoutAction.invoke() }
+        }
+        _snackbarEvent.value = SnackbarEvent(
+            id = eventIdGen.incrementAndGet(),
+            message = message,
+            actionLabel = actionLabel,
+            onAction = onAction,
+            onDismissedWithoutAction = onDismissedWithoutAction
+        )
     }
 
     // --- Lists ---
@@ -120,8 +161,15 @@ class LibreCartViewModel(
 
     fun deleteList(entity: GroceryListEntity) {
         viewModelScope.launch {
-            repository.deleteList(entity)
-            postMessage("Deleted list \"${entity.name}\"")
+            val snapshot = repository.deleteListForUndo(entity)
+            postEvent(
+                message = "Deleted list \"${entity.name}\"",
+                actionLabel = "Undo",
+                onAction = {
+                    repository.restoreList(snapshot)
+                    _selectedListId.value = snapshot.list.id
+                }
+            )
         }
     }
 
@@ -134,8 +182,13 @@ class LibreCartViewModel(
 
     fun deleteCategory(entity: CategoryEntity) {
         viewModelScope.launch {
-            repository.deleteCategory(entity)
-            postMessage("Deleted category \"${entity.name}\"")
+            val snapshot = repository.deleteCategoryForUndo(entity)
+            postEvent(
+                message = "Deleted category \"${entity.name}\"",
+                actionLabel = "Undo",
+                onAction = { repository.restoreCategory(snapshot) },
+                onDismissedWithoutAction = { repository.finalizePhotoDeletion(entity.photoPath) }
+            )
         }
     }
 
@@ -148,8 +201,13 @@ class LibreCartViewModel(
 
     fun deleteStore(entity: StoreEntity) {
         viewModelScope.launch {
-            repository.deleteStore(entity)
-            postMessage("Deleted store \"${entity.name}\"")
+            val snapshot = repository.deleteStoreForUndo(entity)
+            postEvent(
+                message = "Deleted store \"${entity.name}\"",
+                actionLabel = "Undo",
+                onAction = { repository.restoreStore(snapshot) },
+                onDismissedWithoutAction = { repository.finalizePhotoDeletion(entity.logoPath) }
+            )
         }
     }
 
@@ -166,8 +224,13 @@ class LibreCartViewModel(
 
     fun deleteItem(entity: GroceryItemEntity) {
         viewModelScope.launch {
-            repository.deleteItem(entity)
-            postMessage("Deleted \"${entity.name}\"")
+            val snapshot = repository.deleteItemForUndo(entity)
+            postEvent(
+                message = "Deleted \"${entity.name}\"",
+                actionLabel = "Undo",
+                onAction = { repository.restoreItem(snapshot) },
+                onDismissedWithoutAction = { repository.finalizePhotoDeletion(entity.photoPath) }
+            )
         }
     }
 
@@ -181,14 +244,14 @@ class LibreCartViewModel(
     fun addItemToCart(item: GroceryItemEntity) {
         viewModelScope.launch {
             repository.addToCart(item.id, item.defaultQuantity, item.unit)
-            postMessage("Added \"${item.name}\" to Grocery Run")
+            postEvent("Added \"${item.name}\" to Grocery Run")
         }
     }
 
     fun addAllFromListToCart(list: GroceryListEntity) {
         viewModelScope.launch {
             repository.addAllFromListToCart(list.id)
-            postMessage("Added items from \"${list.name}\" to Grocery Run")
+            postEvent("Added items from \"${list.name}\" to Grocery Run")
         }
     }
 
@@ -200,7 +263,11 @@ class LibreCartViewModel(
 
     fun updateCartQuantity(cart: CartItemEntity, newQuantity: Int) {
         viewModelScope.launch {
-            repository.updateCartItemQuantity(cart, newQuantity)
+            if (newQuantity <= 0) {
+                removeFromCart(cart)
+            } else {
+                repository.updateCartItemQuantity(cart, newQuantity)
+            }
         }
     }
 
@@ -212,21 +279,39 @@ class LibreCartViewModel(
 
     fun removeFromCart(cart: CartItemEntity) {
         viewModelScope.launch {
+            val itemName = allItems.value.firstOrNull { it.item.id == cart.itemId }?.item?.name ?: "item"
             repository.removeFromCart(cart)
+            postEvent(
+                message = "Removed \"$itemName\" from Grocery Run",
+                actionLabel = "Undo",
+                onAction = { repository.restoreCartItems(listOf(cart)) }
+            )
         }
     }
 
     fun clearCheckedCartItems() {
         viewModelScope.launch {
-            repository.clearCheckedCartItems()
-            postMessage("Cleared checked items from Grocery Run")
+            val cleared = repository.clearCheckedCartItemsForUndo()
+            if (cleared.isNotEmpty()) {
+                postEvent(
+                    message = "Cleared ${cleared.size} checked ${if (cleared.size == 1) "item" else "items"}",
+                    actionLabel = "Undo",
+                    onAction = { repository.restoreCartItems(cleared) }
+                )
+            }
         }
     }
 
     fun clearAllCartItems() {
         viewModelScope.launch {
-            repository.clearAllCartItems()
-            postMessage("Cleared Grocery Run")
+            val cleared = repository.clearAllCartItemsForUndo()
+            if (cleared.isNotEmpty()) {
+                postEvent(
+                    message = "Cleared Grocery Run (${cleared.size} ${if (cleared.size == 1) "item" else "items"})",
+                    actionLabel = "Undo",
+                    onAction = { repository.restoreCartItems(cleared) }
+                )
+            }
         }
     }
 
@@ -268,9 +353,9 @@ class LibreCartViewModel(
         viewModelScope.launch {
             val result = backupManager.exportToUri(uri, includePhotos = true)
             result.onSuccess { count ->
-                postMessage("Exported offline backup ($count items + photos)")
+                postEvent("Exported offline backup ($count items + photos)")
             }.onFailure { err ->
-                postMessage("Backup failed: ${err.message ?: "Unknown error"}")
+                postEvent("Backup failed: ${err.message ?: "Unknown error"}")
             }
         }
     }
@@ -279,9 +364,10 @@ class LibreCartViewModel(
         viewModelScope.launch {
             val result = backupManager.importFromUri(uri)
             result.onSuccess { count ->
-                postMessage("Restored backup ($count items)")
+                repository.notifyExternalChange()
+                postEvent("Restored backup ($count items)")
             }.onFailure { err ->
-                postMessage("Restore failed: ${err.message ?: "Invalid file"}")
+                postEvent("Restore failed: ${err.message ?: "Invalid file"}")
             }
         }
     }

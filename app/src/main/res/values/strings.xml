@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LibreCart</string>
+    <string name="widget_quick_add_label">LibreCart: New Item</string>
+    <string name="widget_quick_add_desc">One-tap shortcut straight to creating a new grocery item.</string>
+    <string name="widget_quick_actions_label">LibreCart: Quick Actions &amp; Run</string>
+    <string name="widget_quick_actions_desc">Quick launcher for New Item, Create Grocery Run, Lists, and All Items.</string>
+    <string name="widget_grocery_list_label">LibreCart: Grocery List</string>
+    <string name="widget_grocery_list_desc">View your grocery lists, switch lists, and tap items to add them to your Grocery Run.</string>
+    <string name="widget_grocery_run_label">LibreCart: Grocery Run (Cart)</string>
+    <string name="widget_grocery_run_desc">Track your active multi-store Grocery Run and check off items right from your home screen.</string>
 </resources>

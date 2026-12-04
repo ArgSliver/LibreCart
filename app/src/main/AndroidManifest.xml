@@ -5,6 +5,7 @@
         100% OFFLINE BY DESIGN:
         No INTERNET permission. No ACCESS_NETWORK_STATE permission.
         No background services, no wake locks, no telemetry.
+        All widgets use updatePeriodMillis=0 (event-driven refresh only).
     -->
     <uses-feature
         android:name="android.hardware.camera"
@@ -22,6 +23,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -38,6 +40,68 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Widget 1: Quick Add New Item -->
+        <receiver
+            android:name=".widget.QuickAddItemWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_add_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_quick_add_item" />
+        </receiver>
+
+        <!-- Widget 2: Quick Actions & Create Grocery Run -->
+        <receiver
+            android:name=".widget.QuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_actions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_quick_actions" />
+        </receiver>
+
+        <!-- Widget 3: Grocery List Widget -->
+        <receiver
+            android:name=".widget.GroceryListWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_grocery_list_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_grocery_list" />
+        </receiver>
+
+        <service
+            android:name=".widget.GroceryListWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+        <!-- Widget 4: Grocery Run (Cart) Widget -->
+        <receiver
+            android:name=".widget.GroceryRunWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_grocery_run_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_grocery_run" />
+        </receiver>
+
+        <service
+            android:name=".widget.GroceryRunWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
     </application>
 
 </manifest>
